@@ -14,8 +14,9 @@ authentication code (MAC) like other implementations like GPG or
 out for simplicity in `age`.
 
 Encrypt only secrets that you can rotate if their contents are exposed in the
-future. As of June 2024, [age is not post-quantum
-safe](https://github.com/FiloSottile/age/discussions/231#discussioncomment-3092773).
-Someone who can collect encrypted files today may retain them and decrypt
-them if future advances make that possible. See the discussion in
-[age issue #578](https://github.com/FiloSottile/age/issues/578).
+future. Post-quantum hybrid encryption (`mlkem768x25519`) is supported in `age`
+v1.3.0+ and is recommended for all new and migrated `agenix` secrets; see
+[Post-quantum migration](#post-quantum-migration). Secrets previously encrypted
+with legacy SSH or classical X25519 keys remain vulnerable to "harvest now,
+decrypt later" attacks if their ciphertexts were recorded (for example, in a
+public git repository) and should be rotated after migrating.

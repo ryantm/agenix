@@ -27,6 +27,7 @@ pkgs.testers.nixosTest {
 
       age.secrets = {
         disabled.enable = false;
+        pq-secret.file = ./fixtures/pq/pq-secret1.age;
         passwordfile-user1.file = ../example/passwordfile-user1.age;
         leading-hyphen.file = ../example/-leading-hyphen-filename.age;
         named-owner = {
@@ -47,7 +48,10 @@ pkgs.testers.nixosTest {
         };
       };
 
-      age.identityPaths = options.age.identityPaths.default ++ [ "/etc/ssh/this_key_wont_exist" ];
+      age.identityPaths = options.age.identityPaths.default ++ [
+        "/etc/agenix-pq-fixture"
+        "/etc/ssh/this_key_wont_exist"
+      ];
 
       users = {
         mutableUsers = false;
@@ -79,7 +83,16 @@ pkgs.testers.nixosTest {
           age = {
             verbosity = "quiet";
             secrets.disabled.enable = false;
-            identityPaths = options.age.identityPaths.default ++ [ "/home/user1/.ssh/this_key_wont_exist" ];
+            identityPaths = options.age.identityPaths.default ++ [
+              "/home/user1/.config/age/fixture-key.txt"
+              "/home/user1/.ssh/this_key_wont_exist"
+            ];
+            secrets.pq-secret = {
+              file = ./fixtures/pq/pq-secret2.age;
+            };
+            secrets.pq-armored = {
+              file = ./fixtures/pq/pq-armored.age;
+            };
             secrets.secret2 = {
               # Only decryptable by user1's key
               file = ../example/secret2.age;
@@ -135,6 +148,45 @@ pkgs.testers.nixosTest {
     };
   };
 
+  nodes.bootstrap =
+    { pkgs, ... }:
+    {
+      imports = [
+        ../modules/age.nix
+        "${home-manager}/nixos"
+      ];
+      age.enable = true;
+      users.users.user1 = {
+        isNormalUser = true;
+        uid = 1000;
+      };
+      home-manager.users.user1 =
+        { ... }:
+        {
+          imports = [ ../modules/age-home.nix ];
+          home.username = "user1";
+          home.homeDirectory = "/home/user1";
+          home.stateVersion = pkgs.lib.trivial.release;
+          age.enable = true;
+        };
+    };
+
+  nodes.pqStrict =
+    { ... }:
+    {
+      imports = [ ../modules/age.nix ];
+      system.activationScripts.agenixInstall.deps = [ "installPqFixtureKey" ];
+      system.activationScripts.installPqFixtureKey.text = ''
+        install -m 0600 ${../example_keys/system1-pq} /etc/agenix-pq-fixture
+      '';
+      age = {
+        requirePostQuantum = true;
+        key.enable = false;
+        identityPaths = [ "/etc/agenix-pq-fixture" ];
+        secrets.pq.file = ./fixtures/pq/pq-secret1.age;
+      };
+    };
+
   testScript =
     let
       user = "user1";
@@ -146,14 +198,55 @@ pkgs.testers.nixosTest {
     ''
       system1.wait_for_unit("multi-user.target")
       system1.succeed("test -e /home/user1/.config/systemd/user/agenix.service")
+
+      # Host PQ key is auto-generated with proper permissions and format.
+      assert system1.succeed("stat -c '%a' /etc/agenix/key.txt").strip() == "600"
+      assert system1.succeed("stat -c '%a' /etc/agenix/key.pub").strip() == "644"
+      system1.succeed("grep -q '^AGE-SECRET-KEY-PQ-1' /etc/agenix/key.txt")
+      system1.succeed("grep -q '^age1pq1' /etc/agenix/key.pub")
+      host_pub_before = system1.succeed("cat /etc/agenix/key.pub").strip()
+
+      # Mixed PQ + legacy SSH decryption works simultaneously on system1.
+      assert system1.succeed("cat /run/agenix/pq-secret").strip() == "hello pq"
+
+      # Home Manager PQ key is auto-generated for user1.
+      assert system1.succeed("stat -c '%a' /home/user1/.config/age/key.txt").strip() == "600"
+      assert system1.succeed("stat -c '%a' /home/user1/.config/age/key.pub").strip() == "644"
+      system1.succeed("grep -q '^AGE-SECRET-KEY-PQ-1' /home/user1/.config/age/key.txt")
+      system1.succeed("grep -q '^age1pq1' /home/user1/.config/age/key.pub")
+
       disabled.wait_for_unit("multi-user.target")
       disabled.fail("test -e /run/agenix")
+      disabled.fail("test -e /etc/agenix/key.txt")
+      disabled.fail("test -e /home/user1/.config/age/key.txt")
       disabled.fail("systemctl cat agenix-install-secrets.service")
       disabled.fail("systemctl cat agenix-chown.service")
       disabled.fail("test -e /home/user1/.config/systemd/user/agenix.service")
       forcedDisabled.wait_for_unit("multi-user.target")
       forcedDisabled.fail("test -e /run/agenix")
+      forcedDisabled.fail("test -e /etc/agenix/key.txt")
+      forcedDisabled.fail("test -e /home/user1/.config/age/key.txt")
       forcedDisabled.fail("test -e /home/user1/.config/systemd/user/agenix.service")
+
+      # Bootstrapping with age.enable = true and no secrets generates PQ keys without activating secrets.
+      bootstrap.wait_for_unit("multi-user.target")
+      assert bootstrap.succeed("stat -c '%a' /etc/agenix/key.txt").strip() == "600"
+      assert bootstrap.succeed("stat -c '%a' /etc/agenix/key.pub").strip() == "644"
+      bootstrap.succeed("grep -q '^AGE-SECRET-KEY-PQ-1' /etc/agenix/key.txt")
+      bootstrap.succeed("grep -q '^age1pq1' /etc/agenix/key.pub")
+      bootstrap.fail("test -e /run/agenix")
+      assert bootstrap.succeed("stat -c '%a' /home/user1/.config/age/key.txt").strip() == "600"
+      assert bootstrap.succeed("stat -c '%a' /home/user1/.config/age/key.pub").strip() == "644"
+      bootstrap.succeed("grep -q '^AGE-SECRET-KEY-PQ-1' /home/user1/.config/age/key.txt")
+      bootstrap.succeed("grep -q '^age1pq1' /home/user1/.config/age/key.pub")
+      bootstrap.fail("test -e /home/user1/.config/systemd/user/agenix.service")
+
+      # Strict PQ node builds/boots cleanly with age.requirePostQuantum = true and emits no legacy warnings.
+      pqStrict.wait_for_unit("multi-user.target")
+      assert pqStrict.succeed("cat /run/agenix/pq").strip() == "hello pq"
+      pqStrict.fail("test -e /etc/agenix/key.txt")
+      pqStrict.succeed("/run/current-system/activate 2> /tmp/pq-stderr")
+      assert "deprecated non-post-quantum" not in pqStrict.succeed("cat /tmp/pq-stderr")
       # The owner is a Linux username, while its users.users attribute is "primary".
       # The default secret group should come from that user's configuration.
       owner_group = system1.succeed("stat -Lc '%U:%G' /run/agenix/named-owner").strip()
@@ -180,10 +273,18 @@ pkgs.testers.nixosTest {
       system1.send_chars("cat /run/user/$(id -u)/agenix/armored-secret > /tmp/3\n")
       system1.wait_for_file("/tmp/3")
       assert "${armored-secret}" in system1.succeed("cat /tmp/3")
+      system1.send_chars("cat /run/user/$(id -u)/agenix/pq-secret > /tmp/4\n")
+      system1.wait_for_file("/tmp/4")
+      assert system1.succeed("cat /tmp/4").strip() == "world pq!"
+      system1.send_chars("cat /run/user/$(id -u)/agenix/pq-armored > /tmp/5\n")
+      system1.wait_for_file("/tmp/5")
+      assert system1.succeed("cat /tmp/5").strip() == "Hello PQ World!"
 
-      # Home Manager's quiet mode still reports a missing identity on stderr.
+      # Home Manager's quiet mode still reports a missing identity and a single legacy summary warning on stderr.
       home_log = system1.succeed("journalctl -b _SYSTEMD_USER_UNIT=agenix.service --no-pager -o cat")
       assert "[agenix] WARNING: config.age.identityPaths entry /home/user1/.ssh/this_key_wont_exist not present!" in home_log
+      assert "use deprecated non-post-quantum encryption" in home_log
+      assert "pq-secret" not in home_log
       assert "[agenix] decrypting secrets..." not in home_log
       assert "decrypting '" not in home_log
 
@@ -206,7 +307,11 @@ pkgs.testers.nixosTest {
       # Also plant a stale file in the next generation directory to ensure it is cleaned up.
       next_gen = int(system1.succeed("basename $(readlink /run/agenix)").strip()) + 1
       system1.succeed(f"mkdir -p /run/agenix.d/{next_gen} && printf stale > /run/agenix.d/{next_gen}/stale")
-      system1.succeed("/run/current-system/activate")
+      system1.succeed("/run/current-system/activate 2> /tmp/sys-stderr")
+      assert system1.succeed("cat /etc/agenix/key.pub").strip() == host_pub_before
+      sys_stderr = system1.succeed("cat /tmp/sys-stderr")
+      assert "use deprecated non-post-quantum encryption" in sys_stderr
+      assert "pq-secret" not in sys_stderr
       assert system1.succeed("cat /etc/agenix-victim").strip() == "sentinel"
       assert system1.succeed("stat -c '%U:%G' /etc/agenix-victim").strip() == "root:root"
       assert system1.succeed("test ! -L /var/lib/agenix-direct/secret && cat /var/lib/agenix-direct/secret").strip() == "hello"

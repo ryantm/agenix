@@ -49,7 +49,10 @@ pkgs.testers.nixosTest {
     stderr = ${level}.succeed("cat /tmp/agenix-stderr")
     assert ${level}.succeed("cat /run/agenix/one").strip() == "hello"
     assert "[agenix] WARNING: config.age.identityPaths entry /etc/agenix-missing-key not present!" in stderr
+    assert "use deprecated non-post-quantum encryption" in stderr
     assert "[agenix] WARNING:" not in stdout
+    assert ${level}.succeed("stat -c '%a' /etc/agenix/key.txt").strip() == "600"
+    assert ${level}.succeed("stat -c '%a' /etc/agenix/key.pub").strip() == "644"
     assert ("[agenix] decrypting secrets..." in stdout) == (${
       if atLeast level "summary" then "True" else "False"
     })

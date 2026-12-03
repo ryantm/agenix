@@ -10,6 +10,10 @@ let
     name = "agenix-integration";
     text = ''
       grep "${secret}" "${config.age.secrets.system-secret.path}"
+      test -s /etc/agenix/key.txt
+      test -s /etc/agenix/key.pub
+      grep -q '^AGE-SECRET-KEY-PQ-1' /etc/agenix/key.txt
+      grep -q '^age1pq1' /etc/agenix/key.pub
     '';
   };
 in
