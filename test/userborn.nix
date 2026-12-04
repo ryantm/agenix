@@ -43,8 +43,13 @@ pkgs.testers.nixosTest {
     # Ownership must be applied after userborn creates the user and group.
     machine.succeed('test "$(stat -Lc %U:%G /run/agenix/owned)" = user1:users')
 
+    machine.succeed("systemctl is-active agenix-generate-key.service")
     machine.succeed("systemctl is-active agenix-install-secrets.service")
     machine.succeed("systemctl is-active agenix-chown.service")
+    assert machine.succeed("stat -c '%a' /etc/agenix/key.txt").strip() == "600"
+    assert machine.succeed("stat -c '%a' /etc/agenix/key.pub").strip() == "644"
+    machine.succeed("grep -q '^AGE-SECRET-KEY-PQ-1' /etc/agenix/key.txt")
+    machine.succeed("grep -q '^age1pq1' /etc/agenix/key.pub")
 
     # agenix-chown must be ordered before sysinit.target so services do not race with it.
     before_units = machine.succeed("systemctl show -p Before --value agenix-chown.service")
@@ -61,6 +66,7 @@ pkgs.testers.nixosTest {
     install_log = machine.succeed("journalctl -b -u agenix-install-secrets.service --no-pager -o cat")
     chown_log = machine.succeed("journalctl -b -u agenix-chown.service --no-pager -o cat")
     assert "[agenix] WARNING: config.age.identityPaths entry /etc/agenix-missing-key not present!" in install_log
+    assert "use deprecated non-post-quantum encryption" in install_log
     assert "[agenix] decrypting secrets..." not in install_log
     assert "decrypting '" not in install_log
     assert "[agenix] chowning..." not in chown_log

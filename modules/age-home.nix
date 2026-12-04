@@ -17,7 +17,23 @@ let
     }
     .${cfg.verbosity};
 
-  ageBin = lib.getExe config.age.package;
+  ageBin = lib.getExe cfg.package;
+  ageKeygenBin = "${cfg.package}/bin/age-keygen";
+  ageInspectBin = "${cfg.package}/bin/age-inspect";
+  migrationDocUrl = "https://ryantm.github.io/agenix/post-quantum-migration/";
+
+  ageVersion = cfg.package.version or null;
+  ageSupportsPq = ageVersion == null || versionAtLeast ageVersion "1.3.0";
+
+  isSshIdentityPath =
+    p:
+    let
+      s = toString p;
+    in
+    hasInfix "ssh_host_" s || hasInfix "/.ssh/" s;
+
+  keyPathStr = toString cfg.key.path;
+  keyPubPathStr = toString cfg.key.publicKeyPath;
 
   isValidSecretName =
     name:
@@ -25,6 +41,46 @@ let
     && !(hasPrefix "/" name)
     && !(hasSuffix "/" name)
     && !(builtins.any (part: part == "" || part == "." || part == "..") (splitString "/" name));
+
+  generateKey = ''
+    _agenix_key=${escapeShellArg keyPathStr}
+    _agenix_pub=${escapeShellArg keyPubPathStr}
+    if [[ ! -s "$_agenix_key" ]]; then
+      ${optionalString (verbosityLevel >= 2) ''
+        echo ${escapeShellArg "[agenix] generating post-quantum age key at ${keyPathStr}..."}
+      ''}
+      _agenix_key_dir="$(${pkgs.coreutils}/bin/dirname -- "$_agenix_key")"
+      ${pkgs.coreutils}/bin/mkdir -p -- "$_agenix_key_dir"
+      _agenix_tmp_key="$(
+        umask 077
+        ${pkgs.coreutils}/bin/mktemp "$_agenix_key_dir/.agenix-key.XXXXXXXXXX"
+      )"
+      if ! (
+        umask 077
+        ${escapeShellArg ageKeygenBin} -pq > "$_agenix_tmp_key" 2>/dev/null
+      ) || ! ${pkgs.coreutils}/bin/chmod -- 0600 "$_agenix_tmp_key"; then
+        ${pkgs.coreutils}/bin/rm -f -- "$_agenix_tmp_key"
+        exit 1
+      fi
+      if [[ ! -s "$_agenix_key" ]]; then
+        ${pkgs.coreutils}/bin/mv -f -- "$_agenix_tmp_key" "$_agenix_key"
+      else
+        ${pkgs.coreutils}/bin/rm -f -- "$_agenix_tmp_key"
+      fi
+    fi
+    if [[ -s "$_agenix_key" && ! -s "$_agenix_pub" ]]; then
+      _agenix_pub_dir="$(${pkgs.coreutils}/bin/dirname -- "$_agenix_pub")"
+      ${pkgs.coreutils}/bin/mkdir -p -- "$_agenix_pub_dir"
+      _agenix_tmp_pub="$(${pkgs.coreutils}/bin/mktemp "$_agenix_pub_dir/.agenix-pub.XXXXXXXXXX")"
+      if ${escapeShellArg ageKeygenBin} -y -- "$_agenix_key" > "$_agenix_tmp_pub" \
+        && ${pkgs.coreutils}/bin/chmod -- 0644 "$_agenix_tmp_pub"; then
+        ${pkgs.coreutils}/bin/mv -f -- "$_agenix_tmp_pub" "$_agenix_pub"
+      else
+        ${pkgs.coreutils}/bin/rm -f -- "$_agenix_tmp_pub"
+        exit 1
+      fi
+    fi
+  '';
 
   initDirs = ''
     _agenix_secrets_dir="${cfg.secretsDir}"
@@ -75,7 +131,35 @@ let
     fi
   '';
 
+  checkLegacyHelper = ''
+    _agenix_check_legacy_secret() {
+      local _file="$1" _name="$2" _inspect_out="" _line _stanza_type
+      if [[ -x ${escapeShellArg ageInspectBin} ]]; then
+        _inspect_out="$(${escapeShellArg ageInspectBin} --json -- "$_file" 2>/dev/null || true)"
+        if [[ "$_inspect_out" =~ \"postquantum\"[[:space:]]*:[[:space:]]*\"no\" ]]; then
+          _agenix_legacy_secrets+=("$_name")
+        fi
+        return 0
+      fi
+      while IFS= read -r _line; do
+        if [[ "$_line" == '--- '* ]]; then
+          break
+        fi
+        if [[ "$_line" == '-> '* ]]; then
+          read -r _ _stanza_type _ <<< "$_line"
+          case "$_stanza_type" in
+            ssh-ed25519|ssh-rsa|X25519|p256tag)
+              _agenix_legacy_secrets+=("$_name")
+              return 0
+              ;;
+          esac
+        fi
+      done < "$_file"
+    }
+  '';
+
   installSecretHelper = ''
+    ${optionalString cfg.warnOnLegacyEncryption checkLegacyHelper}
     _agenix_install_secret() {
       local _file="$1" _name="$2" _custom_path="$3" _mode="$4" _symlink="$5"
       local _gen_dir="$_agenix_mount_point/$_agenix_generation"
@@ -133,6 +217,10 @@ let
       if [[ "$_symlink" == 1 && "$_path" != "$_default_path" ]]; then
         ln -sfT -- "$_default_path" "$_path"
       fi
+
+      ${optionalString cfg.warnOnLegacyEncryption ''
+        _agenix_check_legacy_secret "$_file" "$_name"
+      ''}
     }
   '';
 
@@ -147,6 +235,20 @@ let
         if secretType.symlink then "1" else "0"
       }
     '';
+
+  warnLegacySummary = ''
+    if (( ''${#_agenix_legacy_secrets[@]} > 0 )) && [[ "''${AGE_PQC_WARNINGS:-}" != "SILENCE_I_KNOW_ITS_NOT_SAFE" ]]; then
+      _agenix_legacy_list=""
+      for _agenix_legacy_name in "''${_agenix_legacy_secrets[@]}"; do
+        if [[ -n "$_agenix_legacy_list" ]]; then
+          _agenix_legacy_list+=", $_agenix_legacy_name"
+        else
+          _agenix_legacy_list="$_agenix_legacy_name"
+        fi
+      done
+      echo "[agenix] WARNING: ''${#_agenix_legacy_secrets[@]} secret(s) use deprecated non-post-quantum encryption ($_agenix_legacy_list). See ${migrationDocUrl}" >&2
+    fi
+  '';
 
   cleanupAndLink = ''
     ${currentGeneration}
@@ -166,13 +268,29 @@ let
   '';
 
   enabledSecrets = lib.filter (secret: secret.enable) (builtins.attrValues cfg.secrets);
+  hasEnabledSecrets = enabledSecrets != [ ];
+
+  pqCheckDrv = pkgs.runCommand "agenix-home-post-quantum-check" { } ''
+    status=0
+    ${concatMapStringsSep "\n" (s: ''
+      _inspect_out="$(${escapeShellArg ageInspectBin} --json -- ${escapeShellArg "${s.file}"})"
+      if [[ ! "$_inspect_out" =~ \"postquantum\"[[:space:]]*:[[:space:]]*\"yes\" ]]; then
+        echo "ERROR: age.secrets.${s.name} (${s.file}) does not use post-quantum encryption (age.requirePostQuantum = true)." >&2
+        status=1
+      fi
+    '') enabledSecrets}
+    if (( status != 0 )); then
+      exit 1
+    fi
+    touch "$out"
+  '';
 
   installSecrets = builtins.concatStringsSep "\n" (
-    (optional (verbosityLevel >= 1) "echo '[agenix] decrypting secrets...'")
+    [ "_agenix_legacy_secrets=()" ]
+    ++ (optional (verbosityLevel >= 1) "echo '[agenix] decrypting secrets...'")
     ++ [ probeIdentities ]
-    ++ (optionals (enabledSecrets != [ ]) (
-      [ installSecretHelper ] ++ (map installSecretCall enabledSecrets)
-    ))
+    ++ (optionals hasEnabledSecrets ([ installSecretHelper ] ++ (map installSecretCall enabledSecrets)))
+    ++ (optional cfg.warnOnLegacyEncryption warnLegacySummary)
     ++ [ cleanupAndLink ]
   );
 
@@ -229,6 +347,8 @@ let
         name = "agenix-home-manager-mount-secrets";
         runtimeInputs = with pkgs; [ coreutils ];
         text = ''
+          ${optionalString cfg.requirePostQuantum "# post-quantum check: ${pqCheckDrv}"}
+          ${optionalString cfg.key.enable generateKey}
           ${initDirs}
           ${newGeneration}
           ${installSecrets}
@@ -256,10 +376,49 @@ in
 {
   options.age = {
     enable = mkEnableOption "agenix" // {
-      default = enabledSecrets != [ ];
+      default = hasEnabledSecrets;
     };
 
     package = mkPackageOption pkgs "age" { };
+
+    key = {
+      enable = mkEnableOption "generating a post-quantum age user identity" // {
+        default = true;
+      };
+      path = mkOption {
+        type = types.path;
+        default = "${config.xdg.configHome}/age/key.txt";
+        defaultText = literalExpression ''"''${config.xdg.configHome}/age/key.txt"'';
+        description = ''
+          Path where the user's post-quantum age private key is stored (mode 0600).
+          Generated automatically when {option}`age.enable` and {option}`age.key.enable`
+          are true and the file does not yet exist.
+        '';
+      };
+      publicKeyPath = mkOption {
+        type = types.path;
+        default =
+          let
+            p = toString cfg.key.path;
+          in
+          if hasSuffix ".txt" p then "${removeSuffix ".txt" p}.pub" else "${p}.pub";
+        defaultText = literalExpression ''"''${config.xdg.configHome}/age/key.pub"'';
+        description = ''
+          Path where the user's post-quantum age public key is written (mode 0644).
+        '';
+      };
+    };
+
+    warnOnLegacyEncryption = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Whether to emit an activation-time warning on stderr when enabled secrets
+        use deprecated non-post-quantum encryption.
+      '';
+    };
+
+    requirePostQuantum = mkEnableOption "requiring all enabled secrets to use post-quantum encryption";
 
     verbosity = mkOption {
       type = types.enum [
@@ -287,18 +446,19 @@ in
 
     identityPaths = mkOption {
       type = types.listOf types.path;
-      default = [
+      default = optional cfg.key.enable cfg.key.path ++ [
         "${config.home.homeDirectory}/.ssh/id_ed25519"
         "${config.home.homeDirectory}/.ssh/id_rsa"
       ];
       defaultText = literalExpression ''
-        [
+        optional config.age.key.enable config.age.key.path
+        ++ [
           "''${config.home.homeDirectory}/.ssh/id_ed25519"
           "''${config.home.homeDirectory}/.ssh/id_rsa"
         ]
       '';
       description = ''
-        Path to SSH keys to be used as identities in age decryption.
+        Paths to age or SSH private keys to be used as identities in age decryption.
       '';
     };
 
@@ -330,12 +490,28 @@ in
   config = mkIf cfg.enable {
     assertions = [
       {
-        assertion = cfg.identityPaths != [ ];
-        message = "age.identityPaths must be set.";
+        assertion = !hasEnabledSecrets || cfg.identityPaths != [ ];
+        message = "age.identityPaths must be set when secrets are enabled.";
       }
       {
         assertion = !(builtins.any builtins.isPath cfg.identityPaths);
-        message = "age.identityPaths must contain path strings (e.g. \"/home/user/.ssh/id_ed25519\"), not Nix path literals, which would copy private keys into the world-readable Nix store.";
+        message = "age.identityPaths must contain path strings (e.g. \"/home/user/.config/age/key.txt\"), not Nix path literals, which would copy private keys into the world-readable Nix store.";
+      }
+      {
+        assertion = !cfg.key.enable || !builtins.isPath cfg.key.path;
+        message = "age.key.path must be a path string (e.g. \"/home/user/.config/age/key.txt\"), not a Nix path literal.";
+      }
+      {
+        assertion = !cfg.key.enable || !builtins.isPath cfg.key.publicKeyPath;
+        message = "age.key.publicKeyPath must be a path string (e.g. \"/home/user/.config/age/key.pub\"), not a Nix path literal.";
+      }
+      {
+        assertion = !cfg.key.enable || ageSupportsPq;
+        message = "age.key.enable requires age >= 1.3.0 for post-quantum key generation (found ${toString ageVersion}).";
+      }
+      {
+        assertion = !cfg.requirePostQuantum || ageSupportsPq;
+        message = "age.requirePostQuantum requires age >= 1.3.0 with age-inspect (found ${toString ageVersion}).";
       }
       {
         assertion = builtins.all (s: isValidSecretName s.name) enabledSecrets;
@@ -346,9 +522,30 @@ in
     warnings =
       optional
         (builtins.any (p: !builtins.isPath p && hasPrefix builtins.storeDir (toString p)) cfg.identityPaths)
-        "age.identityPaths contains a path inside ${builtins.storeDir}; private keys in the Nix store are world-readable.";
+        "age.identityPaths contains a path inside ${builtins.storeDir}; private keys in the Nix store are world-readable."
+      ++ optional (
+        cfg.key.enable && !builtins.isPath cfg.key.path && hasPrefix builtins.storeDir keyPathStr
+      ) "age.key.path is inside ${builtins.storeDir}; private keys in the Nix store are world-readable."
+      ++
+        optional (!ageSupportsPq)
+          "age.package version ${toString ageVersion} does not support post-quantum encryption; upgrade nixpkgs to age >= 1.3.0. See ${migrationDocUrl}"
+      ++
+        optional
+          (
+            hasEnabledSecrets
+            && !cfg.key.enable
+            && cfg.identityPaths != [ ]
+            && builtins.all isSshIdentityPath cfg.identityPaths
+          )
+          "age.identityPaths only contains SSH keys, which do not support post-quantum encryption. Enable age.key or add a post-quantum age identity; see ${migrationDocUrl}";
 
-    systemd.user.services.agenix = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+    home.activation.agenixGenerateKey = mkIf cfg.key.enable (
+      lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        run ${pkgs.writeShellScript "agenix-home-generate-key" generateKey}
+      ''
+    );
+
+    systemd.user.services.agenix = lib.mkIf (pkgs.stdenv.hostPlatform.isLinux && hasEnabledSecrets) {
       Unit = {
         Description = "agenix activation";
       };
@@ -360,7 +557,7 @@ in
       Install.WantedBy = [ "default.target" ];
     };
 
-    launchd.agents.activate-agenix = {
+    launchd.agents.activate-agenix = lib.mkIf (pkgs.stdenv.hostPlatform.isDarwin && hasEnabledSecrets) {
       enable = true;
       config = {
         ProgramArguments = [ mountingScript ];

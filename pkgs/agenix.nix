@@ -10,6 +10,8 @@
   gnused,
   replaceVars,
   ageBin ? "${age}/bin/age",
+  ageKeygenBin ? "${age}/bin/age-keygen",
+  ageInspectBin ? "${age}/bin/age-inspect",
   shellcheck,
   runShellcheck ? true,
 }:
@@ -20,7 +22,12 @@ stdenvNoCC.mkDerivation rec {
   pname = "agenix";
   version = "0.15.0";
   src = replaceVars ./agenix.sh {
-    inherit ageBin version;
+    inherit
+      ageBin
+      ageKeygenBin
+      ageInspectBin
+      version
+      ;
     jqBin = "${jq}/bin/jq";
     nixInstantiate = "${nix}/bin/nix-instantiate";
     mktempBin = "${coreutils}/bin/mktemp";

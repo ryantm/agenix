@@ -7,11 +7,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v3
-    - uses: cachix/install-nix-action@v30
+    - uses: cachix/install-nix-action@v32.1.0
       with:
         extra_nix_config: |
-          system-features = nixos-test recursive-nix benchmark big-parallel kvm
-          extra-experimental-features = recursive-nix nix-command flakes
+          system-features = nixos-test recursive-nix ca-derivations benchmark big-parallel kvm
+          extra-experimental-features = ca-derivations dynamic-derivations recursive-nix nix-command flakes
     - run: nix build
     - run: nix build .#checks.x86_64-linux.cli
     - uses: ryantm/mmdoc-action@v1
@@ -25,11 +25,11 @@ jobs:
     runs-on: macos-latest
     steps:
     - uses: actions/checkout@v3
-    - uses: cachix/install-nix-action@v30
+    - uses: cachix/install-nix-action@v32.1.0
       with:
         extra_nix_config: |
-          system-features = nixos-test recursive-nix benchmark big-parallel kvm
-          extra-experimental-features = recursive-nix nix-command flakes
+          system-features = nixos-test recursive-nix ca-derivations benchmark big-parallel kvm
+          extra-experimental-features = ca-derivations dynamic-derivations recursive-nix nix-command flakes
     - run: nix build
     - run: nix flake check
     - run: nix flake check ./test
@@ -48,7 +48,7 @@ jobs:
           build ./test#checks."${ARCH}"-darwin.integration
 
         # The GitHub runner has shell profiles that nix-darwin refuses to overwrite.
-        for file in /etc/zshrc /etc/zprofile; do
+        for file in /etc/bashrc /etc/zshrc /etc/zprofile; do
           if [ -e "$file" ] || [ -L "$file" ]; then
             sudo mv "$file" "$file.before-nix-darwin"
           fi

@@ -4,8 +4,10 @@
 
 ### `age.enable`
 
-`age.enable` controls whether agenix installs secrets and runs activation.
+`age.enable` controls whether agenix runs key generation and secret activation.
 It defaults to true when at least one secret is enabled, and false otherwise.
+Set `age.enable = true` on a fresh host with no secrets yet to generate its
+post-quantum keypair without mounting or activating secrets.
 Set it to false to disable the module even when secrets are configured.
 Switching an existing system to `false` does not remove secrets already
 decrypted in `/run`; reboot to clear them.
@@ -195,10 +197,15 @@ Example of a secret with a name different from its attrpath:
 }
 ```
 
+### `age.package`
+
+The `age` package used for decryption, post-quantum key generation (`age-keygen`),
+and secret inspection (`age-inspect`). Defaults to `pkgs.age`.
+
 ### `age.ageBin`
 
-`age.ageBin` the string of the path to the `age` binary. Usually, you
-don't need to change this. Defaults to `age/bin/age`.
+`age.ageBin` is the string path to the `age` binary. Usually, you
+don't need to change this. Defaults to `"${config.age.package}/bin/age"`.
 
 Overriding `age.ageBin` example:
 
@@ -208,20 +215,49 @@ Overriding `age.ageBin` example:
 }
 ```
 
+### `age.key.enable`
+
+Whether to automatically generate a post-quantum `age` host identity (`age-keygen -pq`)
+when `age.enable` is true and `age.key.path` does not yet exist. Defaults to `true`.
+Set to `false` if you manage host identities externally.
+
+### `age.key.path`
+
+Path where the host's post-quantum `age` private key is stored (mode `0600`).
+Defaults to `"/etc/agenix/key.txt"`. Must be a string path, not a Nix path literal.
+
+### `age.key.publicKeyPath`
+
+Path where the host's post-quantum `age` public key is written (mode `0644`).
+Defaults to `"/etc/agenix/key.pub"` (derived from `age.key.path`).
+
+### `age.warnOnLegacyEncryption`
+
+Whether to emit a single activation-time summary warning on `stderr` when any
+enabled secrets use deprecated non-post-quantum encryption. Defaults to `true`.
+Can also be silenced by setting `AGE_PQC_WARNINGS=SILENCE_I_KNOW_ITS_NOT_SAFE`.
+
+### `age.requirePostQuantum`
+
+When `true`, adds a build-time check verifying via `age-inspect` that every enabled
+secret uses post-quantum encryption (`mlkem768x25519` or `mlkem768p256tag`), failing
+the build otherwise. Defaults to `false`.
+
 ### `age.identityPaths`
 
 `age.identityPaths` is a list of paths to recipient keys to try to use to
-decrypt the secrets. By default, it is the `rsa` and `ed25519` keys in
-`config.services.openssh.hostKeys`, and on NixOS you usually don't need to
-change this. The list items should be strings (`"/path/to/id_rsa"`), not
-nix paths (`../path/to/id_rsa`), as the latter would copy your private key to
-the nix store, which is the exact situation `agenix` is designed to avoid. At
-least one of the file paths must be present at runtime and able to decrypt the
-secret in question. Overriding `age.identityPaths` example:
+decrypt the secrets. By default, it includes `age.key.path` (when `age.key.enable`
+is true) followed by the `rsa` and `ed25519` keys in `config.services.openssh.hostKeys`
+(or `/etc/ssh/ssh_host_{ed25519,rsa}_key` on Darwin), so both post-quantum and legacy
+SSH secrets decrypt seamlessly during migration. The list items should be strings
+(`"/etc/agenix/key.txt"`), not Nix paths (`../path/to/key.txt`), as the latter would
+copy your private key to the Nix store, which is the exact situation `agenix` is
+designed to avoid. At least one of the file paths must be present at runtime and able
+to decrypt the secret in question. Overriding `age.identityPaths` example:
 
 ```nix
 {
-    age.identityPaths = [ "/var/lib/persistent/ssh_host_ed25519_key" ];
+    age.identityPaths = [ "/var/lib/persistent/agenix/key.txt" ];
 }
 ```
 
@@ -261,9 +297,10 @@ from the NixOS module options above, even where they share a name.
 
 ### `age.enable`
 
-Defaults to true when at least one secret is enabled. Set it to false to
-disable the Home Manager agenix service. Disabling the service does not remove
-secrets decrypted by earlier activations.
+Defaults to true when at least one secret is enabled. Set `age.enable = true`
+without secrets to auto-generate `${config.xdg.configHome}/age/key.txt` and `key.pub`
+without starting the secrets service. Set it to false to disable the Home Manager
+agenix module. Disabling the service does not remove secrets decrypted by earlier activations.
 
 ### `age.verbosity`
 
@@ -273,7 +310,33 @@ remain visible at every level.
 
 ### `age.package`
 
-The `age` package used to decrypt secrets. Defaults to `pkgs.age`.
+The `age` package used to decrypt secrets, generate post-quantum keys, and inspect files.
+Defaults to `pkgs.age`.
+
+### `age.key.enable`
+
+Whether to automatically generate a post-quantum `age` user identity when `age.enable`
+is true and `age.key.path` does not yet exist. Defaults to `true`.
+
+### `age.key.path`
+
+Path where the user's post-quantum `age` private key is stored (mode `0600`).
+Defaults to `"${config.xdg.configHome}/age/key.txt"`.
+
+### `age.key.publicKeyPath`
+
+Path where the user's post-quantum `age` public key is written (mode `0644`).
+Defaults to `"${config.xdg.configHome}/age/key.pub"`.
+
+### `age.warnOnLegacyEncryption`
+
+Whether to emit a single activation-time summary warning on `stderr` when enabled
+secrets use deprecated non-post-quantum encryption. Defaults to `true`.
+
+### `age.requirePostQuantum`
+
+When `true`, verifies at build time via `age-inspect` that all enabled secrets use
+post-quantum encryption. Defaults to `false`.
 
 ### `age.secrets`
 
@@ -313,12 +376,12 @@ are then responsible for removing it when no longer needed.
 
 ### `age.identityPaths`
 
-Paths to SSH private keys to try for decryption. By default, the module tries
-`<home>/.ssh/id_ed25519` and `<home>/.ssh/id_rsa`, using
-`config.home.homeDirectory` for `<home>`. At least one readable identity must
-be available when secrets are decrypted. Use strings containing absolute paths
-when overriding this option; a Nix path would copy the private key into the
-world-readable Nix store.
+Paths to `age` or SSH private keys to try for decryption. By default, the module
+includes `age.key.path` (when `age.key.enable` is true) followed by
+`<home>/.ssh/id_ed25519` and `<home>/.ssh/id_rsa`, using `config.home.homeDirectory`
+for `<home>`. At least one readable identity must be available when secrets are
+decrypted. Use strings containing absolute paths when overriding this option; a Nix
+path would copy the private key into the world-readable Nix store.
 
 ### `age.secretsDir`
 
@@ -337,41 +400,59 @@ Directory where generations are created before they are linked. Defaults to
 agenix - edit, rekey, and check age secret files
 
 agenix -e FILE [-i PRIVATE_KEY]
-agenix -r [-i PRIVATE_KEY]
-agenix -c
+agenix -r [--only-legacy] [-i PRIVATE_KEY] [FILE...]
+agenix -c [--require-pq]
+agenix -d FILE [-i PRIVATE_KEY]
+agenix --keygen [PATH]
 
 options:
 -h, --help                show help
 -e, --edit FILE           edits FILE using $EDITOR
--r, --rekey               re-encrypts all secrets with specified recipients
--c, --check               checks encrypted SSH recipients against the rules
+-r, --rekey [FILE...]     re-encrypts all (or specified) secrets with configured recipients
+    --only-legacy         with -r/--rekey, skip secrets already using post-quantum encryption
+-c, --check               checks encrypted recipients and post-quantum status against the rules
+    --require-pq          with -c/--check, fail if any secret uses non-post-quantum encryption
 -d, --decrypt FILE        decrypts FILE to STDOUT
--i, --identity            identity to use when decrypting
+    --keygen [PATH]       generates a post-quantum age identity (default: ~/.config/age/key.txt)
+-i, --identity PATH       identity to use when decrypting (can be repeated)
 -v, --verbose             verbose output
 
 FILE an age-encrypted file
 
-PRIVATE_KEY a path to a private SSH key used to decrypt file
+PRIVATE_KEY a path to a private age or SSH key used to decrypt file
+If -i is omitted, agenix tries ~/.config/age/key.txt (respecting XDG_CONFIG_HOME),
+  ~/.config/age/keys.txt, ~/.ssh/id_ed25519, and ~/.ssh/id_rsa.
 
 EDITOR environment variable of editor to use when editing FILE
 
 If STDIN is not interactive, its contents replace the secret.
 Piped input replaces a secret without decrypting it first.
 
-AGENIX_RULES environment variable with path to Nix file specifying recipient public keys. 
+AGENIX_RULES environment variable with path to Nix file specifying recipient public keys.
 Searches the current directory for agenix-rules.nix, then secrets.nix.
 Searches parent directories for agenix-rules.nix only.
 Resolves relative secret paths from the selected rules file's directory.
 ```
 
-`agenix --check` compares the SSH recipient tags in each age file header with
-the public keys in the rules file. It prints `✓` for matching files and `✗`
-with missing or extra recipients for mismatches, and exits with a nonzero status
-if any file differs or cannot be checked. It does not decrypt or change files,
-so no private key is needed. Age's SSH tags are 32-bit identifiers; this check
-shows a full extra key when it can find a matching key literal in the rules
-file, and otherwise shows the tag. It cannot verify native age recipients or
-authenticate the encrypted contents.
+In `agenix-rules.nix`, entries in `publicKeys` may be either public key strings
+or Nix path literals (such as `./keys/host1.pub`). Blank lines and `#` comments
+are ignored automatically.
+
+`agenix --check` verifies each encrypted `.age` file header against the rules
+file without decrypting it:
+
+- For post-quantum secrets (`age1pq1...` / `age1tagpq1...`), it verifies header
+  and armor integrity, post-quantum stanza types, and that the recipient stanza
+  count matches the rules, printing `✓` (anonymous `mlkem768x25519` stanzas
+  cannot be matched to individual public keys).
+- For legacy secrets (`ssh-ed25519`, `ssh-rsa`, classic `age1...`), it verifies
+  SSH 32-bit recipient tags (or stanza counts for classic `age1...`), printing
+  `⚠` with a deprecation warning. Passing `--require-pq` (or setting
+  `AGE_PQC_REQUIRED=ALLOW_ONLY_DECRYPT` or `YES`) makes `--check` exit nonzero
+  on any legacy secret.
+- Mixing post-quantum and legacy recipients in the same secret is rejected.
+
+Like `age` itself, `agenix --check` does not authenticate the encrypted payload.
 
 > [!WARNING]
 > The legacy `RULES` environment variable and automatic discovery of

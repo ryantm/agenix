@@ -32,6 +32,10 @@
           in
           ''
             diff -q "${config.age.secrets.user-secret.path}" <(printf '${secret}\n')
+            test -s "${config.age.key.path}"
+            test -s "${config.age.key.publicKeyPath}"
+            grep -q '^AGE-SECRET-KEY-PQ-1' "${config.age.key.path}"
+            grep -q '^age1pq1' "${config.age.key.publicKeyPath}"
           '';
       };
     };
