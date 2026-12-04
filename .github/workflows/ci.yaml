@@ -48,7 +48,7 @@ jobs:
           build ./test#checks."${ARCH}"-darwin.integration
 
         # The GitHub runner has shell profiles that nix-darwin refuses to overwrite.
-        for file in /etc/zshrc /etc/zprofile; do
+        for file in /etc/bashrc /etc/zshrc /etc/zprofile; do
           if [ -e "$file" ] || [ -L "$file" ]; then
             sudo mv "$file" "$file.before-nix-darwin"
           fi
