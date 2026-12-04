@@ -10,8 +10,8 @@ jobs:
     - uses: cachix/install-nix-action@v30
       with:
         extra_nix_config: |
-          system-features = nixos-test recursive-nix benchmark big-parallel kvm
-          extra-experimental-features = recursive-nix nix-command flakes
+          system-features = nixos-test recursive-nix ca-derivations benchmark big-parallel kvm
+          extra-experimental-features = ca-derivations dynamic-derivations recursive-nix nix-command flakes
     - run: nix build
     - run: nix build .#checks.x86_64-linux.cli
     - uses: ryantm/mmdoc-action@v1
@@ -28,8 +28,8 @@ jobs:
     - uses: cachix/install-nix-action@v30
       with:
         extra_nix_config: |
-          system-features = nixos-test recursive-nix benchmark big-parallel kvm
-          extra-experimental-features = recursive-nix nix-command flakes
+          system-features = nixos-test recursive-nix ca-derivations benchmark big-parallel kvm
+          extra-experimental-features = ca-derivations dynamic-derivations recursive-nix nix-command flakes
     - run: nix build
     - run: nix flake check
     - run: nix flake check ./test
