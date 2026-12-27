@@ -41,7 +41,9 @@ stdenvNoCC.mkDerivation rec {
   '';
 
   installPhase = ''
+    runHook preInstall
     install -D $src ${bin}
+    runHook postInstall
   '';
 
   meta.description = "age-encrypted secrets for NixOS";
